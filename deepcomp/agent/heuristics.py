@@ -32,7 +32,7 @@ class Heuristic3GPP(MultiAgent):
             return 0
         # if connected to other BS, disconnect first
         if sum(obs['connected']) > 0:
-            conn_bs = obs['connected'].index(1)
+            conn_bs = np.argmax(obs['connected'])
             return conn_bs + 1
         # else: not connected yet --> connect to best BS
         return best_bs + 1

@@ -2,8 +2,8 @@ import random
 
 import structlog
 from shapely.geometry import Point
+import matplotlib
 import matplotlib.pyplot as plt
-from matplotlib import cm
 
 from deepcomp.env.util.utility import log_utility, step_utility, linear_clipped_utility
 from deepcomp.util.constants import MIN_UTILITY, MAX_UTILITY, SUPPORTED_UTILITIES
@@ -124,7 +124,7 @@ class User:
         :return: A list of created matplotlib artists
         """
         # show utility as red to yellow to green. use color map for [0,1) --> normalize utility first
-        colormap = cm.get_cmap('RdYlGn')
+        colormap = matplotlib.colormaps['RdYlGn']
         norm = plt.Normalize(MIN_UTILITY, MAX_UTILITY)
         color = colormap(norm(self.utility))
 

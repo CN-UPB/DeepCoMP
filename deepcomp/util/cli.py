@@ -70,7 +70,8 @@ def setup_cli():
     parser.add_argument('--seed', type=int, default=None, help="Seed for the RNG (algorithms and environment)")
     parser.add_argument('--result-dir', type=str, default=None, help="Optional path to where results should be stored."
                                                                      "Default: <project_root>/results")
-    parser.add_argument('--debug', action='store_true', help="Run in debug mode for use with a debugger.")
+    parser.add_argument('--debug', action='store_true',
+                        help="Run in debug mode, i.e., train without parallel workers and show all logs.")
 
     args = parser.parse_args()
 

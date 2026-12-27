@@ -11,12 +11,46 @@ class MultiAgentMobileEnv(RelNormEnv, MultiAgentEnv):
     https://docs.ray.io/en/latest/rllib-env.html#multi-agent-and-hierarchical
     """
     def __init__(self, env_config):
-        # this calls parent env.__ini__() since MultiAgentEnv doesn't have an __init__
         super().__init__(env_config)
         # inherits attributes, obs and action space from parent env
 
         # how to aggregate rewards from multiple UEs (sum or min utility)
         self.reward_agg = env_config['reward']
+
+        # tell RLlib about all agents = UEs that may ever be active, incl. UEs that only arrive later
+        ue_ids = [ue.id for ue in self.ue_list]
+        ue_ids += [str(self.last_ue_id + i + 1) for i in range(self.get_num_diff_ues() - self.num_ue)]
+        self.possible_agents = ue_ids
+        self.observation_spaces = {ue_id: self.observation_space for ue_id in ue_ids}
+        self.action_spaces = {ue_id: self.action_space for ue_id in ue_ids}
+        # last obs of UEs that departed in the current step
+        self.departed_obs = {}
+
+    @property
+    def agents(self):
+        """IDs of all currently active agents, ie, UEs. Required by RLlib. Varies if UEs arrive or depart."""
+        # the UE list doesn't exist yet when RLlib's MultiAgentEnv accesses this in its constructor
+        return [ue.id for ue in getattr(self, 'ue_list', [])]
+
+    @agents.setter
+    def agents(self, value):
+        """Ignore attempts by RLlib's MultiAgentEnv to set the agents; they always follow from the UE list."""
+
+    def prepare_departure(self, ue):
+        """Save the last observation of the departing UE"""
+        self.departed_obs[ue.id] = self.obs_to_numpy(self.get_ue_obs(ue))
+
+    def step(self, action):
+        """Same as in the parent env, but also properly end the trajectories of UEs that departed in this step"""
+        self.departed_obs = {}
+        obs, rewards, terminated, truncated, info = super().step(action)
+        for ue_id, last_obs in self.departed_obs.items():
+            # RLlib requires a last obs and reward. Neutral reward of 0 to not affect the total reward of active UEs.
+            obs[ue_id] = last_obs
+            rewards[ue_id] = 0
+            terminated[ue_id] = False
+            truncated[ue_id] = True
+        return obs, rewards, terminated, truncated, info
 
     def get_ue_actions(self, action):
         """
@@ -33,7 +67,7 @@ class MultiAgentMobileEnv(RelNormEnv, MultiAgentEnv):
         """Return next obs: Dict with UE --> obs"""
         obs = {}
         for ue in self.ue_list:
-            obs[ue.id] = self.get_ue_obs(ue)
+            obs[ue.id] = self.obs_to_numpy(self.get_ue_obs(ue))
         return obs
 
     def step_reward(self, rewards):
@@ -94,12 +128,15 @@ class MultiAgentMobileEnv(RelNormEnv, MultiAgentEnv):
             self.log.debug('Reward', ue=ue, own_r=r, bs_in_range=bs_in_range, agg_util=agg_util)
         return new_rewards
 
-    def done(self):
-        """Return dict of dones: UE --> done?"""
-        done = super().done()
-        dones = {ue.id: done for ue in self.ue_list}
-        dones['__all__'] = done
-        return dones
+    def terminated(self):
+        """Return dict: UE --> terminated?"""
+        terminated = super().terminated()
+        return {**{ue.id: terminated for ue in self.ue_list}, '__all__': terminated}
+
+    def truncated(self):
+        """Return dict: UE --> truncated?"""
+        truncated = super().truncated()
+        return {**{ue.id: truncated for ue in self.ue_list}, '__all__': truncated}
 
     def info(self):
         """Return info for each UE as dict. Required by RLlib to be similar to obs."""
@@ -121,21 +158,22 @@ class SeqMultiAgentMobileEnv(MultiAgentMobileEnv):
 
     def get_obs(self):
         """Return only obs for current UE, such that only this UE acts"""
-        return {self.curr_ue.id: self.get_ue_obs(self.curr_ue)}
+        return {self.curr_ue.id: self.obs_to_numpy(self.get_ue_obs(self.curr_ue))}
 
     def step_reward(self, rewards):
         """Only reward for current UE. Calc as before"""
         new_rewards = super().step_reward(rewards)
         return {self.curr_ue.id: new_rewards[self.curr_ue.id]}
 
-    def done(self):
-        """Set done for current UE. For all when reaching the last UE"""
-        done = super().done()
-        dones = {
-            self.curr_ue.id: done,
-            '__all__': done,
-        }
-        return dones
+    def terminated(self):
+        """Only return for current UE and all"""
+        terminated = super().terminated()
+        return {ue_id: terminated[ue_id] for ue_id in (self.curr_ue.id, '__all__')}
+
+    def truncated(self):
+        """Only return for current UE and all"""
+        truncated = super().truncated()
+        return {ue_id: truncated[ue_id] for ue_id in (self.curr_ue.id, '__all__')}
 
     def info(self):
         """Same for info: Only for curr UE. Then increment to next UE since it's the last operation in the step"""
@@ -172,8 +210,9 @@ class SeqMultiAgentMobileEnv(MultiAgentMobileEnv):
 
         self.obs = self.get_obs()
         reward = self.step_reward(rewards)
-        done = self.done()
+        terminated = self.terminated()
+        truncated = self.truncated()
         info = self.info()
         self.log.info("Step", time=self.time, prev_obs=prev_obs, action=action, reward=reward, next_obs=self.obs,
-                      done=done)
-        return self.obs, reward, done, info
+                      terminated=terminated, truncated=truncated)
+        return self.obs, reward, terminated, truncated, info

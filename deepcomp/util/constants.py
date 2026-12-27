@@ -24,6 +24,11 @@ SUPPORTED_SHARING = {'max-cap', 'resource-fair', 'rate-fair', 'proportional-fair
 SUPPORTED_REWARDS = {'min', 'sum', 'avg'}
 SUPPORTED_UTILITIES = {'log', 'step', 'linear'}
 
+# RLlib's names of the metrics that are used for stopping training and for selecting checkpoints
+METRIC_TRAIN_STEPS = 'num_env_steps_sampled_lifetime'
+METRIC_REWARD = 'env_runners/episode_return_mean'
+METRIC_UTILITY = 'env_runners/custom_metrics/sum_utility'
+
 # small epsilon used in denominator to avoid division by zero
 EPSILON = 1e-16
 

@@ -1,5 +1,5 @@
 """Implementation variants of the basic single-UE & single-agent env with varying observations."""
-import gym.spaces
+import gymnasium as gym
 import numpy as np
 
 from deepcomp.env.single_ue.base import MobileEnv

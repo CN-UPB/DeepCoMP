@@ -1,5 +1,5 @@
 """Multi-UE envs with single, centralized agent controlling all UEs at once."""
-import gym.spaces
+import gymnasium as gym
 import numpy as np
 
 from deepcomp.env.single_ue.base import MobileEnv
@@ -54,7 +54,7 @@ class CentralBaseEnv(MobileEnv):
                 # append zeros for the missing UEs
                 obs[obs_name].extend([0 for _ in range(int(num_ue_missing * obs_per_ue))])
 
-        return obs
+        return self.obs_to_numpy(obs)
 
     def get_ue_actions(self, action):
         """Apply action. Here: Actions for all UEs. Return unsuccessful connection attempts."""

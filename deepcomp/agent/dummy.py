@@ -38,7 +38,7 @@ class FixedAgent(CentralAgent):
         """
         # no op during the interval
         if self.noop_counter < self.noop_interval:
-            action = np.zeros(len(self.action))
+            action = np.zeros(len(self.action), dtype=int)
             self.noop_counter += 1
         else:
             action = self.action

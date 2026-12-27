@@ -13,30 +13,39 @@ on:
 jobs:
   test:
 
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: [3.8]
+        os: [ubuntu-latest, macos-latest]
+        python-version: ['3.11', '3.12', '3.13']
 
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v4
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v2
+      uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
+    - name: Install ffmpeg on Ubuntu
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update -y
+        sudo apt-get install -y ffmpeg
+    - name: Install ffmpeg on Mac
+      if: runner.os == 'macOS'
+      run: brew install ffmpeg
     - name: Install dependencies
       run: |
-        sudo apt update -y
-        sudo apt install ffmpeg imagemagick
         python -m pip install --upgrade pip
-        python -m pip install flake8
-        pip install .
+        pip install ".[test]"
     - name: Lint with flake8
       run: |
         # stop the build if there are Python syntax errors or undefined names
-        flake8 deepcomp --ignore=E501
+        flake8 deepcomp tests --ignore=E501
+    - name: Run unit tests
+      run: python -m pytest tests
     - name: Run example commands to test
       run: |
-        deepcomp --alg fullcomp --ues 2
+        deepcomp --alg fullcomp --ues 2 --video both
         deepcomp --approach deepcomp --train-steps 200 --batch-size 128 --env small --ues 2
         deepcomp --approach ddcomp --train-steps 200 --batch-size 128 --env small --ues 2

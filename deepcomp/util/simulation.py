@@ -1,9 +1,10 @@
+import json
 import sys
 import os
+import pickle
 import time
 from datetime import datetime
 from collections import defaultdict
-from pathlib import Path
 
 import pandas as pd
 import structlog
@@ -14,38 +15,40 @@ from tqdm import tqdm
 from joblib import Parallel, delayed
 import ray
 import ray.tune
-from ray.rllib.agents.ppo import PPOTrainer
 from ray.rllib.env.multi_agent_env import MultiAgentEnv
+from ray.tune import CheckpointConfig
+from ray.tune.utils.util import flatten_dict
 
-from deepcomp.util.constants import SUPPORTED_ALGS, SUPPORTED_RENDER, get_result_dirs, MIN_UTILITY, MAX_UTILITY
+from deepcomp.util.constants import SUPPORTED_ALGS, SUPPORTED_RENDER, get_result_dirs, MIN_UTILITY, MAX_UTILITY, \
+    METRIC_TRAIN_STEPS, METRIC_REWARD
 from deepcomp.agent.dummy import RandomAgent, FixedAgent
 from deepcomp.agent.heuristics import Heuristic3GPP, FullCoMP, DynamicSelection, StaticClustering
 from deepcomp.agent.brute_force import BruteForceAgent
+from deepcomp.agent.ppo import PPOAgent
 from deepcomp.util.logs import config_logging
 
 
 class Simulation:
     """Simulation class for training and testing agents."""
-    def __init__(self, config, agent_name, cli_args, debug=False):
+    def __init__(self, config, agent_name, cli_args):
         """
         Create a new simulation object to hold the agent and environment, train & test & visualize the agent + env.
 
-        :param config: RLlib agent config
+        :param config: RLlib PPOConfig
         :param agent_name: String identifying the agent
         :param cli_args: Dict of CLI args
-        :param debug: Whether or not to enable ray's local_mode for debugging
         """
         # config and env
         self.config = config
-        self.env_class = config['env']
-        self.env_name = config['env'].__name__
-        self.env_config = config['env_config']
+        self.env_class = config.env
+        self.env_name = config.env.__name__
+        self.env_config = config.env_config
         self.env = self.env_class(self.env_config)
         self.episode_length = self.env_config['episode_length']
         # detect automatically if the env is a multi-agent env by checking all (not just immediate) ancestors
         self.multi_agent_env = MultiAgentEnv in self.env_class.__mro__
         # num workers for parallel execution of eval episodes
-        self.num_workers = config['num_workers']
+        self.num_workers = cli_args.workers
         self.cli_args = cli_args
         self.dashboard = self.env_config['dashboard']
 
@@ -54,15 +57,16 @@ class Simulation:
         self.agent_name = agent_name
         self.agent = None
         self.agent_train_steps = None
+        self.agent_train_iteration = None
         # only init ray if necessary --> lower overhead for dummy agents
-        if self.agent_name == 'ppo':
+        if self.agent_name == 'ppo' and cli_args.test is None:
             if self.cli_args.cluster:
-                # when running on a cluster (with "ray up"), auto connect to Redis and cluster head
+                # when running on a cluster (with "ray up"), auto connect to the cluster head
                 ray.init(address='auto')
             else:
-                # disable for local execution (it won't find a cluster and will break). optionally, enable local debug
+                # disable for local execution (it won't find a cluster and will break)
                 # also less logging and no dashboard
-                ray.init(local_mode=debug, include_dashboard=False, log_to_driver=False)
+                ray.init(include_dashboard=False, log_to_driver=cli_args.debug)
         self.agent_path = None
 
         # filename for saving is set when loading the agent
@@ -118,8 +122,7 @@ class Simulation:
 
         # add training iteration
         if data['alg'] == 'ppo':
-            data['train_iteration'] = self.agent.iteration
-            # not sure how to access the actual training steps or whether that's even possible
+            data['train_iteration'] = self.agent_train_iteration
 
         return data
 
@@ -140,117 +143,108 @@ class Simulation:
         if restore_path is not None:
             restore_path = self.get_last_checkpoint_path(restore_path)
 
-        analysis = ray.tune.run(PPOTrainer, config=self.config, local_dir=self.train_dir, stop=stop_criteria,
-                                # checkpoint every 10 iterations and at the end; keep the best 10 checkpoints
-                                checkpoint_at_end=True, checkpoint_freq=10, keep_checkpoints_num=10,
-                                checkpoint_score_attr='episode_reward_mean', restore=restore_path,
-                                scheduler=scheduler)
-        analysis.default_metric = 'episode_reward_mean'
-        analysis.default_mode = 'max'
+        # checkpoint every 10 iterations and at the end; keep the best 10 checkpoints
+        checkpoint_config = CheckpointConfig(num_to_keep=10, checkpoint_score_attribute=METRIC_REWARD,
+                                             checkpoint_frequency=10, checkpoint_at_end=True)
+        analysis = ray.tune.run('PPO', config=self.config, storage_path=os.path.abspath(self.train_dir),
+                                name='PPO', stop=stop_criteria, checkpoint_config=checkpoint_config,
+                                restore=restore_path, scheduler=scheduler)
 
-        # tune returns an ExperimentAnalysis that can be cast to a Pandas data frame
-        # object https://docs.ray.io/en/latest/tune/api_docs/analysis.html#experimentanalysis
-        df = analysis.dataframe()
-        checkpoint_path = analysis.get_best_checkpoint(trial=analysis.get_best_trial())
-        self.log.info('Training done', timesteps_total=int(df['timesteps_total']),
-                      episodes_total=int(df['episodes_total']), episode_reward_mean=float(df['episode_reward_mean']),
-                      num_steps_sampled=int(df['info/num_steps_sampled']),
-                      num_steps_trained=int(df['info/num_steps_trained']),
-                      log_dir=analysis.get_best_logdir())
+        # there is just a single trial; its latest results are a flat dict
+        trial = analysis.trials[0]
+        results = flatten_dict(trial.last_result)
+        checkpoint_path = self.get_best_checkpoint_path(trial.path)
+        self.log.info('Training done', timesteps_total=results.get(METRIC_TRAIN_STEPS),
+                      episode_reward_mean=results.get(METRIC_REWARD), log_dir=trial.path)
 
-        # plot results
-        # this only contains (and plots) the last 100 episodes --> not useful
-        #  --> use tensorboard instead; or read and plot progress.csv
-        # eps_results = df['hist_stats']
-        # self.plot_learning_curve(eps_results['episode_lengths'], eps_results['episode_reward'])
+        # use tensorboard to plot learning curves; or read and plot progress.csv
         return checkpoint_path, analysis
 
     @staticmethod
-    def get_specific_checkpoint(rllib_dir):
-        """
-        Return path to checkpoint file if rllib_dir points to a specific checkpoint folder (or file).
-        Else return None.
-        """
-        if 'checkpoint' not in rllib_dir:
-            return None
-        # if it directly points to the checkpoint file, just return it
-        if os.path.isfile(rllib_dir):
-            return rllib_dir
-        # if it only points to the checkpoint folder, derive the checkpoint file and return it
-        checkpoint_number = rllib_dir.split('_')[-1]
-        return os.path.join(rllib_dir, f'checkpoint-{checkpoint_number}')
+    def is_checkpoint(rllib_dir):
+        """Return whether the given path directly points to a specific checkpoint, eg, '.../checkpoint_000010'"""
+        return os.path.basename(os.path.normpath(rllib_dir)).startswith('checkpoint_')
 
     @staticmethod
     def get_last_checkpoint_path(rllib_dir):
         """Given an RLlib training dir, return the full path to the last checkpoint"""
-        # check if rllib_dir is really already a pointer to a specific checkpoint; in that case, just return it
-        if 'checkpoint' in rllib_dir:
-            return Simulation.get_specific_checkpoint(rllib_dir)
-
         rllib_dir = os.path.abspath(rllib_dir)
-        checkpoints = [f for f in os.listdir(rllib_dir) if f.startswith('checkpoint')]
+        # check if rllib_dir is really already a pointer to a specific checkpoint; in that case, just return it
+        if Simulation.is_checkpoint(rllib_dir):
+            return rllib_dir
+
+        checkpoints = [f for f in os.listdir(rllib_dir) if Simulation.is_checkpoint(f)]
+        assert len(checkpoints) > 0, f"No checkpoints found in {rllib_dir}"
         # sort according to checkpoint number after '_'
-        sorted_checkpoints = sorted(checkpoints, key=lambda cp: int(cp.split('_')[-1]))
-        last_checkpoint_dir = os.path.join(rllib_dir, sorted_checkpoints[-1])
-        # eg, retrieve '10' from '...PPO_MultiAgentMobileEnv_0_2020-07-14_17-28-33je5r1lov/checkpoint_10'
-        last_checkpoint_no = last_checkpoint_dir.split('_')[-1]
-        # construct full checkpoint path, eg, '...r1lov/checkpoint_10/checkpoint-10'
-        last_checkpoint_path = os.path.join(last_checkpoint_dir, f'checkpoint-{last_checkpoint_no}')
-        return last_checkpoint_path
+        return os.path.join(rllib_dir, max(checkpoints, key=lambda cp: int(cp.split('_')[-1])))
+
+    @staticmethod
+    def read_checkpoint_progress(checkpoint_path):
+        """Return flat dict with the training progress (iteration, steps, reward, etc) at the given checkpoint"""
+        with open(os.path.join(checkpoint_path, 'algorithm_state.pkl'), 'rb') as f:
+            train_iteration = pickle.load(f)['training_iteration']
+        # contains one line per training iteration. unlike progress.csv, it also includes metrics that only become
+        # available after the first iteration, eg, the reward if episodes are longer than the batch size
+        with open(os.path.join(os.path.dirname(checkpoint_path), 'result.json'), encoding='utf-8') as f:
+            for line in f:
+                result = json.loads(line)
+                if result['training_iteration'] == train_iteration:
+                    return flatten_dict(result)
+        raise ValueError(f"No training results found for checkpoint {checkpoint_path}")
 
     @staticmethod
     def get_best_checkpoint_path(rllib_dir):
-        """Given an RLlib training dir, return the full path of the best checkpoint"""
-        # check if rllib_dir is really already a pointer to a specific checkpoint; in that case, just return it
-        if 'checkpoint' in rllib_dir:
-            return Simulation.get_specific_checkpoint(rllib_dir)
-
+        """Given an RLlib training dir, return the full path of the checkpoint with the highest mean reward"""
         rllib_dir = os.path.abspath(rllib_dir)
-        analysis = ray.tune.Analysis(rllib_dir)
-        analysis.default_metric = 'episode_reward_mean'
-        # analysis.default_metric = 'custom_metrics/sum_utility_mean'
-        analysis.default_mode = 'max'
-        checkpoint = analysis.get_best_checkpoint(analysis._get_trial_paths()[0])
-        return os.path.abspath(checkpoint)
+        # check if rllib_dir is really already a pointer to a specific checkpoint; in that case, just return it
+        if Simulation.is_checkpoint(rllib_dir):
+            return rllib_dir
 
-    def get_training_steps(self):
-        """Get and return the total training steps of the currently loaded agent"""
-        if self.agent_name != 'ppo':
-            return None
-        # usually train steps = train iterations * batch size, but it also somehow depends on num. workers
-        # --> better to read value from progress.csv
-        progress_dir = Path(self.agent_path).parent.parent
-        progress_file = os.path.join(progress_dir, 'progress.csv')
-        df = pd.read_csv(progress_file)
-        train_steps = int(df[df['training_iteration'] == self.agent.training_iteration]['timesteps_total'])
-        self.log.info("Loaded training progress", train_iteration=self.agent.training_iteration,
-                      train_steps=train_steps, progress_file=progress_file)
-        return train_steps
+        # get reward per checkpoint; it's missing or nan if no episode was completed yet
+        rewards = {}
+        for checkpoint in os.listdir(rllib_dir):
+            if Simulation.is_checkpoint(checkpoint):
+                checkpoint_path = os.path.join(rllib_dir, checkpoint)
+                reward = Simulation.read_checkpoint_progress(checkpoint_path).get(METRIC_REWARD)
+                if reward is not None and not np.isnan(reward):
+                    rewards[checkpoint_path] = reward
+        if len(rewards) == 0:
+            return Simulation.get_last_checkpoint_path(rllib_dir)
+        return max(rewards, key=rewards.get)
 
-    def load_agent(self, rllib_dir=None, rand_seed=None, fixed_action=1, explore=False):
+    def load_training_progress(self):
+        """Load the training iteration and the total training steps of the currently loaded agent"""
+        progress = self.read_checkpoint_progress(self.agent_path)
+        self.agent_train_iteration = progress['training_iteration']
+        self.agent_train_steps = int(progress[METRIC_TRAIN_STEPS])
+        self.log.info("Loaded training progress", train_iteration=self.agent_train_iteration,
+                      train_steps=self.agent_train_steps)
+
+    def load_agent(self, rllib_dir=None, rand_seed=None, fixed_action=1):
         """
         Load a trained RLlib agent from the specified rllib_path. Call this before testing a trained agent.
 
         :param rllib_dir: Path pointing to the agent's training dir (only used for RLlib agents)
         :param rand_seed: RNG seed used by the cluster and random agent (ignored by other agents)
         :param fixed_action: Fixed action performed by the fixed agent (ignored by the others)
-        :param explore: Whether to keep exploration enabled. Set to False when testing an RLlib agent.
-        True for continuing training.
         """
-        checkpoint_path = None
         if self.agent_name == 'ppo':
-            # turn off exploration for testing the loaded agent
-            self.config['explore'] = explore
-            self.agent = PPOTrainer(config=self.config, env=self.env_class)
             self.agent_path = self.get_best_checkpoint_path(rllib_dir)
-            # self.agent_path = self.get_last_checkpoint_path(rllib_dir)
             self.log.info('Loading PPO agent', checkpoint=self.agent_path)
+            self.agent = PPOAgent(self.agent_path)
+            # check that the agent fits the env
             try:
-                self.agent.restore(self.agent_path)
-            except (AssertionError, ValueError) as e:
+                if self.multi_agent_env:
+                    for ue_id in self.env.possible_agents:
+                        self.agent.check_spaces(self.env.observation_space, self.env.action_space,
+                                                self.config.policy_mapping_fn(ue_id))
+                else:
+                    self.agent.check_spaces(self.env.observation_space, self.env.action_space)
+            except ValueError as e:
                 self.log.error(f"Error loading agent. Mismatch of neural network size and number of UEs or env size"
                                f" when using a pretrained central DeepCoMP agent? Error: '{str(e)}'")
-                sys.exit()
+                sys.exit(1)
+            self.load_training_progress()
         if self.agent_name == '3gpp':
             self.agent = Heuristic3GPP()
         if self.agent_name == 'fullcomp':
@@ -269,19 +263,16 @@ class Simulation:
         if self.agent_name == 'fixed':
             self.agent = FixedAgent(action=fixed_action, noop_interval=100)
 
-        self.log.info('Agent loaded', agent=type(self.agent).__name__, rllib_dir=rllib_dir, checkpoint=checkpoint_path)
+        self.log.info('Agent loaded', agent=type(self.agent).__name__, rllib_dir=rllib_dir, checkpoint=self.agent_path)
 
         # set a suitable filename for saving testing videos and results later
         self.set_result_filename()
-
-        # read the number of training steps
-        self.agent_train_steps = self.get_training_steps()
 
     def set_result_filename(self):
         """Return a suitable filename (without file ending) depending on current configuration"""
         assert self.agent is not None, "Set the filename after loading the agent"
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        agent_name = type(self.agent).__name__
+        agent_name = 'PPO' if self.agent_name == 'ppo' else type(self.agent).__name__
         if agent_name == 'DynamicSelection':
             agent_name += f'Eps{self.cli_args.epsilon}'
         env_size = self.cli_args.env
@@ -316,13 +307,10 @@ class Simulation:
                 f.write(html)
             self.log.info('Video saved', path=f'{self.video_dir}/{self.result_filename}.html')
 
-        # save gif; requires external dependency ImageMagick
+        # save gif
         if mode == 'gif' or mode == 'both':
-            try:
-                anim.save(f'{self.video_dir}/{self.result_filename}.gif', writer='imagemagick')
-                self.log.info('Gif saved', path=f'{self.video_dir}/{self.result_filename}.gif')
-            except TypeError:
-                self.log.error('ImageMagick needs to be installed for saving gifs.')
+            anim.save(f'{self.video_dir}/{self.result_filename}.gif', writer='pillow')
+            self.log.info('Gif saved', path=f'{self.video_dir}/{self.result_filename}.gif')
 
     def apply_action_single_agent(self, obs, env, state=None):
         """
@@ -334,17 +322,16 @@ class Simulation:
         :returns: tuple (obs, r, done, info, state) WHERE
             obs is the next observation
             r is the immediate reward
-            done is done['__all__'] indicating if all agents are done
+            done indicates if the episode is over
         """
         assert not self.multi_agent_env, "Use apply_action_multi_agent for multi-agent envs"
         assert self.agent is not None, "Train or load an agent before running the simulation"
-        # normal MLP NN
-        if state is None:
-            action = self.agent.compute_action(obs)
-        # RNN/LSTM, which requires state
+        if self.agent_name == 'ppo':
+            action, state = self.agent.compute_action(obs, state=state)
         else:
-            action, state, logits = self.agent.compute_action(obs, state=state)
-        next_obs, reward, done, info = env.step(action)
+            action = self.agent.compute_action(obs)
+        next_obs, reward, terminated, truncated, info = env.step(action)
+        done = terminated or truncated
         self.log.debug("Step", t=info['time'], obs=obs, action=action, reward=reward, next_obs=next_obs, done=done)
         return next_obs, reward, done, info, state
 
@@ -355,29 +342,31 @@ class Simulation:
 
         :param dict obs: Dict of observations for all agents
         :param env: The environment to which to apply the actions to
-        :param state: Optional state of the RNN/LSTM if used
+        :param state: Optional dict with the state of the RNN/LSTM (if used) for each agent
         :returns: tuple (obs, r, done, info, state) WHERE
             obs is the next observation
             r is the summed up immediate reward for all agents
-            done is done['__all__'] indicating if all agents are done
+            done indicates if the episode is over for all agents
         """
         assert self.multi_agent_env, "Use apply_action_single_agent for single-agent envs"
         assert self.agent is not None, "Train or load an agent before running the simulation"
         action = {}
+        prev_state = state or {}
+        state = {}
         for agent_id, agent_obs in obs.items():
-            policy_id = self.config['multiagent']['policy_mapping_fn'](agent_id)
-            # normal MLP NN
-            if state is None:
-                action[agent_id] = self.agent.compute_action(agent_obs, policy_id=policy_id)
-            # RNN/LSTM, which requires state
+            policy_id = self.config.policy_mapping_fn(agent_id)
+            if self.agent_name == 'ppo':
+                action[agent_id], state[agent_id] = self.agent.compute_action(agent_obs, policy_id=policy_id,
+                                                                              state=prev_state.get(agent_id))
             else:
-                action[agent_id], state, logits = self.agent.compute_action(agent_obs, policy_id=policy_id, state=state)
-        next_obs, reward, done, info = env.step(action)
+                action[agent_id] = self.agent.compute_action(agent_obs, policy_id=policy_id)
+        next_obs, reward, terminated, truncated, info = env.step(action)
+        done = terminated['__all__'] or truncated['__all__']
         # info is currently the same for all agents; just get the first one
         info = list(info.values())[0]
         self.log.debug("Step", t=info['time'], obs=obs, action=action, reward=reward, next_obs=next_obs,
-                       done=done['__all__'])
-        return next_obs, sum(reward.values()), done['__all__'], info, state
+                       done=done)
+        return next_obs, sum(reward.values()), done, info, state
 
     @property
     def agent_dashboard_name(self):
@@ -507,19 +496,14 @@ class Simulation:
 
         # run until episode ends
         patches = []
-        t = 0
         done = False
-        obs = env.reset()
+        obs, _ = env.reset()
         # if using brute-force agent, pass the environment
         if self.agent_name == 'brute-force':
             self.agent.env = env
-        # init state for LSTM: https://github.com/ray-project/ray/issues/9220#issuecomment-652146377
+        # the LSTM state (if used) is initialized by the agent
         state = None
-        if self.config['model']['use_lstm']:
-            cell_size = self.config['model']['lstm_cell_size']
-            state = [np.zeros(cell_size), np.zeros(cell_size)]
-        # for continuous problems, stop evaluation after fixed eps length
-        while (done is None or not done) and t < self.episode_length:
+        while not done:
             if render is not None:
                 # update extra data for dashboard
                 if self.dashboard:
@@ -533,7 +517,6 @@ class Simulation:
                 obs, reward, done, info, state = self.apply_action_multi_agent(obs, env, state)
             else:
                 obs, reward, done, info, state = self.apply_action_single_agent(obs, env, state)
-            t = info['time']
 
             # save reward and metrics
             rewards.append(reward)
@@ -627,7 +610,7 @@ class Simulation:
             # init dict with empty lists
             data = {'episode': [], 'time_step': []}
             # ues = list(vector_metrics[-1][-1][metric].keys())
-            ues = [f'UE {i + 1}' for i in range(self.env.max_ues)]
+            ues = [f'UE {i + 1}' for i in range(self.env.get_num_diff_ues())]
             for ue in ues:
                 data[ue] = []
 
@@ -654,7 +637,8 @@ class Simulation:
             df.attrs['cli_args'] = vars(self.cli_args)
             # important: avoid saving env-specific objects (e.g., UEs or BS); it'll break loading if they change
             # hence, overwrite map, ue_list and bs_list with list of string IDs rather than objects
-            df.attrs['env_config'] = self.env_config
+            # do so in a copy since the original env config is still needed for further evaluations
+            df.attrs['env_config'] = dict(self.env_config)
             df.attrs['env_config']['map'] = str(self.env_config['map'])
             df.attrs['env_config']['ue_list'] = [str(ue) for ue in self.env_config['ue_list']]
             df.attrs['env_config']['bs_list'] = [str(bs) for bs in self.env_config['bs_list']]
@@ -687,6 +671,8 @@ class Simulation:
         # enable metrics logging, configure episode randomization, instantiate env, and set logging level
         self.env_config['log_metrics'] = True
         self.env_config['rand_episodes'] = self.cli_args.rand_test
+        # continuous training without resets is only for training; evaluation episodes are independent
+        self.env_config['cont_train'] = False
         env = self.env_class(self.env_config)
         if log_dict is not None:
             env.set_log_level(log_dict)
