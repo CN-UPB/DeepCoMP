@@ -30,11 +30,9 @@ def config_logging():
     logging.getLogger('deepcomp').setLevel(logging.WARNING)
     logging.getLogger('deepcomp.main').setLevel(logging.INFO)
     logging.getLogger('deepcomp.util.simulation').setLevel(logging.INFO)
-    # logging.getLogger('deepcomp.env.entities.user').setLevel(logging.DEBUG)
-    # logging.getLogger('deepcomp.env.multi_ue.multi_agent').setLevel(logging.DEBUG)
+    # for debugging, set the level of individual modules to DEBUG here, eg, of 'deepcomp.env.entities.user'
     logging.getLogger('matplotlib').setLevel(logging.WARNING)
     gym.logger.min_level = gym.logger.ERROR
-    # structlog.configure(logger_factory=LoggerFactory())
     structlog.configure(logger_factory=LoggerFactory(),
                         processors=[
                             structlog.stdlib.filter_by_level,

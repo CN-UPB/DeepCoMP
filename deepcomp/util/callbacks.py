@@ -13,8 +13,8 @@ class CustomMetricCallbacks(RLlibCallback):
         info = episode.get_infos(-1)
         # different treatment for multi-agent envs where we need to get the info dict from a specific UE
         if isinstance(episode, MultiAgentEpisode):
-            # get the info dict for the first UE (it's the same for all)
-            info = next(iter(info.values()), None)
+            # get the first non-empty info dict (it's the same for all UEs, but empty for UEs that just departed)
+            info = next((ue_info for ue_info in info.values() if ue_info), None)
         return info
 
     def on_episode_step(self, *, episode, **kwargs):
@@ -26,7 +26,7 @@ class CustomMetricCallbacks(RLlibCallback):
                 episode.custom_data[metric_name] = metric_value
                 episode.custom_data[eps_metric_name] = episode.custom_data.get(eps_metric_name, 0) + metric_value
 
-    def on_episode_end(self, *, episode, env_runner, metrics_logger, **kwargs):
+    def on_episode_end(self, *, episode, env_runner, metrics_logger, **kwargs):  # skipcq: PYL-R0201
         # log the scalar metrics at the end of the episode and their sum over the episode; averaged over episodes
         for metric_name, metric_value in episode.custom_data.items():
             metrics_logger.log_value(('custom_metrics', metric_name), metric_value, reduce='mean',

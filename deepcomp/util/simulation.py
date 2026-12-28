@@ -182,7 +182,8 @@ class Simulation:
     def read_checkpoint_progress(checkpoint_path):
         """Return flat dict with the training progress (iteration, steps, reward, etc) at the given checkpoint"""
         with open(os.path.join(checkpoint_path, 'algorithm_state.pkl'), 'rb') as f:
-            train_iteration = pickle.load(f)['training_iteration']
+            # RLlib checkpoints are pickled anyway --> only load agents from trusted sources
+            train_iteration = pickle.load(f)['training_iteration']  # skipcq: BAN-B301
         # contains one line per training iteration. unlike progress.csv, it also includes metrics that only become
         # available after the first iteration, eg, the reward if episodes are longer than the batch size
         with open(os.path.join(os.path.dirname(checkpoint_path), 'result.json'), encoding='utf-8') as f:
@@ -481,7 +482,6 @@ class Simulation:
         eps_start = time.time()
         if render is not None:
             dashboard_axes = None
-            # dashboard_data = None
             dashboard_data = self.get_dashboard_data({}, scalar_metrics, vector_metrics)
             if self.dashboard:
                 # show extra stats of first two UEs on dashboard
@@ -609,7 +609,6 @@ class Simulation:
         for metric in metrics:
             # init dict with empty lists
             data = {'episode': [], 'time_step': []}
-            # ues = list(vector_metrics[-1][-1][metric].keys())
             ues = [f'UE {i + 1}' for i in range(self.env.get_num_diff_ues())]
             for ue in ues:
                 data[ue] = []

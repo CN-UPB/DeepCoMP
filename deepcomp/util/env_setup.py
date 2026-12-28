@@ -27,14 +27,11 @@ def get_env_class(env_type):
     assert env_type in SUPPORTED_AGENTS, f"Environment type was {env_type} but has to be one of {SUPPORTED_AGENTS}."
 
     if env_type == 'single':
-        # return DatarateMobileEnv
-        # return NormDrMobileEnv
+        # alternatives: DatarateMobileEnv, NormDrMobileEnv
         return RelNormEnv
     if env_type == 'central':
-        # return CentralDrEnv
-        # return CentralNormDrEnv
+        # alternatives: CentralDrEnv, CentralNormDrEnv, CentralMaxNormEnv
         return CentralRelNormEnv
-        # return CentralMaxNormEnv
     if env_type == 'multi':
         return MultiAgentMobileEnv
 

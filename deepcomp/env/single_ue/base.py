@@ -395,8 +395,7 @@ class MobileEnv(gym.Env):
         ue = self.ue_list[(self.time - 1) % self.num_ue]
         return rewards[ue]
 
-    @staticmethod
-    def terminated():
+    def terminated(self):  # skipcq: PYL-R0201
         """Return whether the episode terminated. Always False since there is no natural episode ending."""
         return False
 
@@ -598,9 +597,6 @@ class MobileEnv(gym.Env):
                 ]
             text_table += [
                 ['Time Step', self.time],
-                # ['Curr. Avg. Rate', f'{self.avg_dr:.2f} GB/s'],
-                # ['Curr. Avg. QoE', f'{self.current_avg_utility:.2f}'],
-                # ['Total Avg. QoE', f'{self.total_avg_utility():.2f}']
                 ['Avg. Total QoE', f'{self.total_avg_utility(avg_time=True, avg_ues=False):.2f}']
             ]
             yoffset = 0.95

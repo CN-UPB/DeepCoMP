@@ -5,7 +5,9 @@ import sys
 import numpy as np
 import pytest
 from gymnasium.utils.env_checker import check_env
+from ray.rllib.env.multi_agent_episode import MultiAgentEpisode
 
+from deepcomp.util.callbacks import CustomMetricCallbacks
 from deepcomp.util.cli import setup_cli
 from deepcomp.util.env_setup import create_env_config
 from deepcomp.util.logs import NonMutatingFloatRounder
@@ -82,3 +84,29 @@ def test_logging_does_not_change_data():
     assert event['obs'] == {'dr': [0.123], 'nested': [0.123]}
     assert isinstance(obs['dr'], np.ndarray)
     assert obs['nested'] == [0.123456]
+
+
+def test_callback_info_with_departure(monkeypatch):
+    """Metrics have to be available in each step, even if the first UE departs and therefore has no info"""
+    env = create_env(monkeypatch, '--approach', 'ddcomp', '--ues', '3', '--eps-length', '10')
+    env.ue_arrival = {3: -1}
+    remove_ue = env.remove_ue
+    monkeypatch.setattr(env, 'remove_ue', lambda: remove_ue(ue_idx=0))
+    obs, info = env.reset()
+    episode = MultiAgentEpisode(observation_space=env.observation_spaces, action_space=env.action_spaces)
+    episode.add_env_reset(observations=obs, infos=info)
+    departed = []
+    for _ in range(5):
+        actions = {ue_id: 0 for ue_id in env.agents}
+        obs, rewards, terminated, truncated, info = env.step(actions)
+        departed += env.departed_obs
+        episode.add_env_step(obs, actions, rewards, info, terminateds=terminated, truncateds=truncated)
+        assert 'sum_utility' in CustomMetricCallbacks.get_info(episode)['scalar_metrics']
+    assert departed == ['1']
+
+
+@pytest.mark.parametrize('approach', ['deepcomp', 'ddcomp', 'd3comp'])
+def test_cont_train_rejects_unlimited_ues(monkeypatch, approach):
+    """New UEs at a fixed interval would add up forever without resets"""
+    with pytest.raises(AssertionError, match="--new-ue-interval"):
+        create_env(monkeypatch, '--approach', approach, '--ues', '1', '--new-ue-interval', '10', '--cont-train')
