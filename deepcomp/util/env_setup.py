@@ -287,7 +287,7 @@ def create_env_config(cli_args):
         ))
         # callback for monitoring custom metrics
         .callbacks(CustomMetricCallbacks)
-        .debugging(seed=cli_args.seed, log_level='ERROR')
+        .debugging(seed=cli_args.seed, log_level='DEBUG' if cli_args.debug else 'ERROR')
     )
 
     # for multi-agent env: https://docs.ray.io/en/latest/rllib/multi-agent-envs.html
