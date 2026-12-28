@@ -24,6 +24,11 @@ SUPPORTED_SHARING = {'max-cap', 'resource-fair', 'rate-fair', 'proportional-fair
 SUPPORTED_REWARDS = {'min', 'sum', 'avg'}
 SUPPORTED_UTILITIES = {'log', 'step', 'linear'}
 
+# RLlib's names of the metrics that are used for stopping training and for selecting checkpoints
+METRIC_TRAIN_STEPS = 'num_env_steps_sampled_lifetime'
+METRIC_REWARD = 'env_runners/episode_return_mean'
+METRIC_UTILITY = 'env_runners/custom_metrics/sum_utility'
+
 # small epsilon used in denominator to avoid division by zero
 EPSILON = 1e-16
 
@@ -36,11 +41,9 @@ FAIR_WEIGHT_BETA = 1
 
 # upper and lower bound for utility
 # affects reward clipping, normalization, plotting, etc.; change for different utility function
-# TODO: manually adjust for different utility functions. more elegant solution?
+# TODO: manually adjust for different utility functions, eg, to 0 and 1000. more elegant solution?
 MIN_UTILITY = -20
 MAX_UTILITY = 20
-# MIN_UTILITY = 0
-# MAX_UTILITY = 1000
 
 
 # constants regarding result files

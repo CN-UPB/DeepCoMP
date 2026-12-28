@@ -3,12 +3,11 @@ import copy
 import random
 import logging
 
-import gym
-import gym.spaces
+import gymnasium as gym
 import structlog
 import numpy as np
+import matplotlib
 import matplotlib.pyplot as plt
-from matplotlib import cm
 import matplotlib.patheffects as pe
 
 from deepcomp.util.constants import MIN_UTILITY, MAX_UTILITY
@@ -19,25 +18,31 @@ from deepcomp.env.util.movement import RandomWaypoint
 
 class MobileEnv(gym.Env):
     """
-    Base environment class with moving UEs and stationary BS on a map. RLlib and OpenAI Gym-compatible.
+    Base environment class with moving UEs and stationary BS on a map. RLlib and Gymnasium-compatible.
     No observation or action space implemented. This needs to be done in subclasses.
     """
-    metadata = {'render.modes': ['human']}
+    metadata = {'render_modes': ['human']}
 
     def __init__(self, env_config):
         """
-        Create a new environment object with an OpenAI Gym interface. Required fields in the env_config:
+        Create a new environment object with a Gymnasium interface. Required fields in the env_config:
 
         * episode_length: Total number of simulation time steps in one episode
         * map: Map object representing the playground
         * bs_list: List of base station objects in the environment
         * ue_list: List of UE objects in the environment
         * seed: Seed for the RNG; for reproducibility. May be None.
+        * cont_train: Optional. If True, `reset()` does not reset the env after the first episode (continuous training).
 
         :param env_config: Dict containing all configuration options for the environment. Required by RLlib.
         """
         super().__init__()
         self.time = 0
+        # time at which the current episode started; only != 0 for continuous training, where time is never reset
+        self.eps_start_time = 0
+        # whether the env was reset before and is now running
+        self.running = False
+        self.cont_train = env_config.get('cont_train', False)
         # total summed up over utility over all UEs and time steps so far
         self.total_utility = 0
         self.episode_length = env_config['episode_length']
@@ -47,13 +52,15 @@ class MobileEnv(gym.Env):
         # keep a copy of the original list, so it can easily be restored in reset()
         # shallow copy. If I just assign, it points to the same object. If I deepcopy, it copies and generates new UEs
         self.original_ue_list = copy.copy(env_config['ue_list'])
+        # highest UE ID so far; to assign new, unique IDs to UEs arriving later; assuming IDs can be cast to int
+        self.last_ue_id = int(self.original_ue_list[-1].id)
         self.new_ue_interval = env_config['new_ue_interval']
         # alternatively, ue arrival list; disable interval
         self.ue_arrival = env_config['ue_arrival']
         if self.ue_arrival is not None:
             # convert to int and ensure dict is sorted with incr time
             self.ue_arrival = {int(k): v for k, v in env_config['ue_arrival'].items()}
-            self.ue_arrival = {t: diff for t, diff in sorted(self.ue_arrival.items())}
+            self.ue_arrival = dict(sorted(self.ue_arrival.items()))
             self.new_ue_interval = None
         # seed the environment
         self.env_seed = env_config['seed']
@@ -93,7 +100,7 @@ class MobileEnv(gym.Env):
 
     @property
     def total_dr(self):
-        return sum([ue.curr_dr for ue in self.ue_list])
+        return sum(ue.curr_dr for ue in self.ue_list)
 
     @property
     def avg_dr(self):
@@ -101,7 +108,7 @@ class MobileEnv(gym.Env):
 
     @property
     def current_total_utility(self):
-        return sum([ue.utility for ue in self.ue_list])
+        return sum(ue.utility for ue in self.ue_list)
 
     def total_avg_utility(self, avg_time=True, avg_ues=True):
         """
@@ -166,16 +173,36 @@ class MobileEnv(gym.Env):
         # add penalty and clip again to stay in range -20, 20
         return np.clip(clip_util + penalty, MIN_UTILITY, MAX_UTILITY) / MAX_UTILITY
 
-    def reset(self):
-        """Reset environment by resetting time and all UEs (pos & movement) and their connections"""
-        if not self.rand_episodes:
+    def reset(self, *, seed=None, options=None):
+        """
+        Reset environment by resetting time and all UEs (pos & movement) and their connections.
+
+        For continuous training, only the first call resets the env. Later calls just start a new episode (for RLlib)
+        from the current state.
+
+        :param seed: Optional RNG seed. Ignored if the env is configured to always run the same (seeded) episode.
+        :param options: Ignored; required by the Gymnasium interface
+        :return: Tuple of initial observation, info
+        """
+        super().reset(seed=seed, options=options)
+        if self.cont_train and self.running:
+            self.eps_start_time = self.time
+            self.obs = self.get_obs()
+            return self.obs, self.info()
+        self.running = True
+
+        if not self.rand_episodes and self.env_seed is not None:
             # seed again before every reset --> always run same episodes. agent behavior may still differ
             self.seed(self.env_seed)
+        elif seed is not None:
+            self.seed(seed)
 
         self.time = 0
+        self.eps_start_time = 0
         # reset UE list to avoid growing it infinitely
         old_list = self.ue_list
         self.ue_list = copy.copy(self.original_ue_list)
+        self.last_ue_id = int(self.original_ue_list[-1].id)
         # delete UEs that are no longer on the list
         for ue in set(old_list) - set(self.ue_list):
             del ue
@@ -186,7 +213,8 @@ class MobileEnv(gym.Env):
             ue.reset()
         for bs in self.bs_list:
             bs.reset()
-        return self.get_obs()
+        self.obs = self.get_obs()
+        return self.obs, self.info()
 
     def get_max_num_ue(self):
         """Get the maximum number of UEs within an episode based on the new UE interval"""
@@ -272,13 +300,6 @@ class MobileEnv(gym.Env):
                 # penalty -3 for any connect/disconnect (whether successful or not)
                 # penalties[ue] = -3
 
-        # # add a penalty for concurrent connections (overhead for joint transmission), ie, for any 2+ connections
-        # # tunable penalty weight representing the cost of concurrent connections
-        # weight = 0
-        # connections = len(ue.bs_dr)
-        # if connections > 1:
-        #     penalty -= weight * (connections - 1)
-
         return penalties
 
     def test_ue_actions(self, action_dict):
@@ -328,7 +349,7 @@ class MobileEnv(gym.Env):
                 # only update drs and return reward 0
                 rewards[ue] = 0
             else:
-                if penalties is None or ue not in penalties.keys():
+                if penalties is None or ue not in penalties:
                     rewards[ue] = self.calc_reward(ue, penalty=0)
                 else:
                     rewards[ue] = self.calc_reward(ue, penalties[ue])
@@ -355,7 +376,13 @@ class MobileEnv(gym.Env):
         :returns: Next observation
         """
         next_ue = self.ue_list[self.time % self.num_ue]
-        return self.get_ue_obs(next_ue)
+        return self.obs_to_numpy(self.get_ue_obs(next_ue))
+
+    def obs_to_numpy(self, obs):
+        """Convert a dict of lists into numpy arrays matching the observation space, as required by Gymnasium"""
+        if not isinstance(self.observation_space, gym.spaces.Dict):
+            return np.asarray(obs, dtype=self.observation_space.dtype)
+        return {key: np.asarray(obs[key], dtype=space.dtype) for key, space in self.observation_space.spaces.items()}
 
     def step_reward(self, rewards):
         """
@@ -368,17 +395,13 @@ class MobileEnv(gym.Env):
         ue = self.ue_list[(self.time - 1) % self.num_ue]
         return rewards[ue]
 
-    def done(self):
-        """
-        Return whether the episode is done.
+    def terminated(self):  # skipcq: PYL-R0201
+        """Return whether the episode terminated. Always False since there is no natural episode ending."""
+        return False
 
-        :return: Whether the current episode is done or not
-        """
-        # return self.time >= self.episode_length
-        # always return done=None to indicate that there is no natural episode ending
-        # by default, the env is reset by RLlib and simulator when horizon=eps_length is reached
-        # for continuous training, it the env is never reset during training
-        return None
+    def truncated(self):
+        """Return whether the episode is over because the configured episode length is reached."""
+        return self.time - self.eps_start_time >= self.episode_length
 
     def info(self):
         """
@@ -418,7 +441,7 @@ class MobileEnv(gym.Env):
         In the base env here, only one UE applies actions per time step. This is overwritten in other env variants.
 
         :param action: Action to be applied. Here, for a single UE. In other env variants, for all UEs.
-        :return: Tuple of next observation, reward, done, info
+        :return: Tuple of next observation, reward, terminated, truncated, info
         """
         prev_obs = self.obs
 
@@ -445,25 +468,23 @@ class MobileEnv(gym.Env):
         # move UEs, update data rates and rewards in between; increment time
         rewards_before = self.update_ue_drs_rewards(penalties=penalties)
         _ = self.move_ues()
-        # penalty of -1 for lost connections due to movement (rather than active disconnect)
-        # penalties = {ue: -1 * lost_conn[ue] for ue in self.ue_list}
         # update of drs is needed even if we don't need the reward
         _ = self.update_ue_drs_rewards(penalties=None, update_only=True)
-        # rewards = {ue: np.mean([rewards_before[ue], rewards_after[ue]]) for ue in self.ue_list}
         rewards = rewards_before
         self.time += 1
         self.total_utility += self.current_total_utility
 
-        # get and return next obs, reward, done, info
+        # get and return next obs, reward, terminated, truncated, info
         self.obs = self.get_obs()
         reward = self.step_reward(rewards)
-        done = self.done()
+        terminated = self.terminated()
+        truncated = self.truncated()
         # dummy unsucc_conn -1 since it's currently not of interest
         # unsucc_conn = {ue: -1 for ue in self.ue_list}
         info = self.info()
         self.log.info("Step", time=self.time, prev_obs=prev_obs, action=action, reward=reward, next_obs=self.obs,
-                      done=done)
-        return self.obs, reward, done, info
+                      terminated=terminated, truncated=truncated)
+        return self.obs, reward, terminated, truncated, info
 
     def render_dashboard(self, dashboard_axes, dashboard_data):
         """
@@ -497,13 +518,13 @@ class MobileEnv(gym.Env):
         # render total QoE over time
         ax_avg = dashboard_axes['avg']
         avg_util = dashboard_data['avg']
-        patch.extend(ax_avg.plot([t + 1 for t in range(len(avg_util))], [util for util in avg_util],
+        patch.extend(ax_avg.plot([t + 1 for t in range(len(avg_util))], list(avg_util),
                                  color='blue', marker='.'))
 
         # render UE-specific QoE
         for ue_id, ue_ax in dashboard_axes['ue'].items():
             ue_util = dashboard_data['ue'][ue_id]
-            patch.extend(ue_ax.plot([t + 1 for t in range(len(avg_util))], [util for util in ue_util],
+            patch.extend(ue_ax.plot([t + 1 for t in range(len(avg_util))], list(ue_util),
                                     color='blue', marker='.'))
 
         return patch
@@ -512,7 +533,7 @@ class MobileEnv(gym.Env):
         """
         Plot and visualize the current status of the world. Return the patch of actors for animation.
 
-        :param mode: Rendering mode, dictated by OpenAI Gym
+        :param mode: Rendering mode
         :param ax: Main matplotlib axis to plot on
         :param dashboard_axes: Optional dict with additional axes for plotting in dashboard mode.
         Dict: 'main' --> same as ax, 'text' --> axis for printing text, 'total' --> axis with total utility,
@@ -533,7 +554,7 @@ class MobileEnv(gym.Env):
 
         # users & connections
         # show utility as red to yellow to green. use color map for [0,1) --> normalize utility first
-        colormap = cm.get_cmap('RdYlGn')
+        colormap = matplotlib.colormaps['RdYlGn']
         norm = plt.Normalize(MIN_UTILITY, MAX_UTILITY)
 
         # static legend explaining UEs' color = their utility/QoE
@@ -576,9 +597,6 @@ class MobileEnv(gym.Env):
                 ]
             text_table += [
                 ['Time Step', self.time],
-                # ['Curr. Avg. Rate', f'{self.avg_dr:.2f} GB/s'],
-                # ['Curr. Avg. QoE', f'{self.current_avg_utility:.2f}'],
-                # ['Total Avg. QoE', f'{self.total_avg_utility():.2f}']
                 ['Avg. Total QoE', f'{self.total_avg_utility(avg_time=True, avg_ues=False):.2f}']
             ]
             yoffset = 0.95
@@ -591,8 +609,9 @@ class MobileEnv(gym.Env):
 
     def add_new_ue(self, velocity='slow'):
         """Simulate arrival of a new UE in the env"""
-        # choose ID based on last UE's ID; assuming it can be cast to int
-        id = int(self.ue_list[-1].id) + 1
+        # never reuse the ID of a UE that departed earlier within the same episode; required by RLlib
+        self.last_ue_id += 1
+        id = self.last_ue_id
         # choose a random position on the border of the map for the UE to appear
         pos = self.map.rand_border_point()
         new_ue = User(str(id), self.map, pos.x, pos.y, movement=RandomWaypoint(self.map, velocity=velocity))
@@ -606,12 +625,16 @@ class MobileEnv(gym.Env):
         new_ue.reset()
         self.ue_list.append(new_ue)
 
+    def prepare_departure(self, ue):
+        """Called right before the given UE is removed. Overwritten by variants as needed."""
+
     def remove_ue(self, ue_idx=None):
         if ue_idx is None:
             # select random UE to remove
             ue_idx = random.randint(0, self.num_ue - 1)
 
         # remove from list and remove all current connections to free any resources
+        self.prepare_departure(self.ue_list[ue_idx])
         ue = self.ue_list.pop(ue_idx)
         ue.disconnect_from_all()
         del ue

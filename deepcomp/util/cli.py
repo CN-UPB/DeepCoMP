@@ -10,7 +10,7 @@ from deepcomp.util.constants import SUPPORTED_ALGS, SUPPORTED_ENVS, SUPPORTED_AG
 log = structlog.get_logger()
 
 
-def setup_cli():
+def setup_cli():  # skipcq: PY-R1000
     """Create CLI parser and return parsed args"""
     parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     # algorithm & training
@@ -70,7 +70,8 @@ def setup_cli():
     parser.add_argument('--seed', type=int, default=None, help="Seed for the RNG (algorithms and environment)")
     parser.add_argument('--result-dir', type=str, default=None, help="Optional path to where results should be stored."
                                                                      "Default: <project_root>/results")
-    parser.add_argument('--debug', action='store_true', help="Run in debug mode for use with a debugger.")
+    parser.add_argument('--debug', action='store_true',
+                        help="Run in debug mode, i.e., train without parallel workers and show all logs.")
 
     args = parser.parse_args()
 
@@ -137,6 +138,8 @@ def setup_cli():
     assert getattr(args, 'continue') is None or args.test is None, "Use either --continue or --test, not both."
     assert args.rand_test is False or args.fixed_rand_eval is False, "Use either --rand-test or --fixed-rand-eval."
     assert not (args.cont_train and args.rand_train), "Either train continuously or with random episodes."
+    # without resets, the number of UEs would keep growing forever, but RLlib needs to know all possible UEs upfront
+    assert not (args.cont_train and args.new_ue_interval), "--cont-train does not support --new-ue-interval."
     if args.num_bs is not None:
         assert args.env == 'large', "--num-bs only supported by large env"
         assert 1 <= args.num_bs <= 7, "--num-bs must be between 1 and 7"

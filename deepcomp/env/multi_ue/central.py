@@ -1,5 +1,5 @@
 """Multi-UE envs with single, centralized agent controlling all UEs at once."""
-import gym.spaces
+import gymnasium as gym
 import numpy as np
 
 from deepcomp.env.single_ue.base import MobileEnv
@@ -30,12 +30,12 @@ class CentralBaseEnv(MobileEnv):
     # overwrite modular functions used within step that are different in the centralized case
     def get_obs(self):
         """Get obs for all UEs based on the parent environment's obs definition"""
-        obs = {key: [] for key in self.observation_space.spaces.keys()}
+        obs = {key: [] for key in self.observation_space.spaces}
         for ue in self.ue_list:
             # get properly normalized observations from NormDrMobileEnv for each UE
             ue_obs = super().get_ue_obs(ue)
             # extend central obs
-            for key in self.observation_space.spaces.keys():
+            for key in self.observation_space.spaces:
                 # handle Discrete or Binary obs --> single number
                 if type(ue_obs[key]) is int:
                     obs[key].append(ue_obs[key])
@@ -54,7 +54,7 @@ class CentralBaseEnv(MobileEnv):
                 # append zeros for the missing UEs
                 obs[obs_name].extend([0 for _ in range(int(num_ue_missing * obs_per_ue))])
 
-        return obs
+        return self.obs_to_numpy(obs)
 
     def get_ue_actions(self, action):
         """Apply action. Here: Actions for all UEs. Return unsuccessful connection attempts."""

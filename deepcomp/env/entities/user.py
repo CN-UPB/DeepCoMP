@@ -2,8 +2,8 @@ import random
 
 import structlog
 from shapely.geometry import Point
+import matplotlib
 import matplotlib.pyplot as plt
-from matplotlib import cm
 
 from deepcomp.env.util.utility import log_utility, step_utility, linear_clipped_utility
 from deepcomp.util.constants import MIN_UTILITY, MAX_UTILITY, SUPPORTED_UTILITIES
@@ -124,7 +124,7 @@ class User:
         :return: A list of created matplotlib artists
         """
         # show utility as red to yellow to green. use color map for [0,1) --> normalize utility first
-        colormap = cm.get_cmap('RdYlGn')
+        colormap = matplotlib.colormaps['RdYlGn']
         norm = plt.Normalize(MIN_UTILITY, MAX_UTILITY)
         color = colormap(norm(self.utility))
 
@@ -200,7 +200,7 @@ class User:
         """
         log = self.log.bind(bs=bs, disconnect=disconnect, conn_bs=list(self.bs_dr.keys()))
         # already connected
-        if bs in self.bs_dr.keys():
+        if bs in self.bs_dr:
             if disconnect:
                 self.disconnect_from_bs(bs)
                 log.info("Disconnected")
@@ -218,12 +218,11 @@ class User:
             self.log = self.log.bind(conn_bs=list(self.bs_dr.keys()))
             log.info("Connected")
             return True
-        # log.info("Cannot connect")
         return False
 
     def disconnect_from_bs(self, bs):
         """Disconnect from given BS. Assume BS is currently connected."""
-        assert bs in self.bs_dr.keys(), "Not connected to BS --> Cannot disconnect"
+        assert bs in self.bs_dr, "Not connected to BS --> Cannot disconnect"
         del self.bs_dr[bs]
         bs.conn_ues.remove(self)
         self.log = self.log.bind(conn_bs=list(self.bs_dr.keys()))

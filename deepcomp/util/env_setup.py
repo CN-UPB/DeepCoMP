@@ -2,7 +2,9 @@
 import numpy as np
 import structlog
 from shapely.geometry import Point
-from ray.rllib.agents.ppo import DEFAULT_CONFIG
+from ray.rllib.algorithms.ppo import PPOConfig
+from ray.rllib.connectors.env_to_module import FlattenObservations
+from ray.rllib.core.rl_module.default_model_config import DefaultModelConfig
 from ray.rllib.env.multi_agent_env import MultiAgentEnv
 
 from deepcomp.util.constants import SUPPORTED_ENVS, SUPPORTED_AGENTS, SUPPORTED_SHARING, SUPPORTED_UE_ARRIVAL, \
@@ -25,14 +27,11 @@ def get_env_class(env_type):
     assert env_type in SUPPORTED_AGENTS, f"Environment type was {env_type} but has to be one of {SUPPORTED_AGENTS}."
 
     if env_type == 'single':
-        # return DatarateMobileEnv
-        # return NormDrMobileEnv
+        # alternatives: DatarateMobileEnv, NormDrMobileEnv
         return RelNormEnv
     if env_type == 'central':
-        # return CentralDrEnv
-        # return CentralNormDrEnv
+        # alternatives: CentralDrEnv, CentralNormDrEnv, CentralMaxNormEnv
         return CentralRelNormEnv
-        # return CentralMaxNormEnv
     if env_type == 'multi':
         return MultiAgentMobileEnv
 
@@ -231,7 +230,7 @@ def create_env_config(cli_args):
     Create environment and RLlib config based on passed CLI args. Return config.
 
     :param cli_args: Parsed CLI args
-    :return: The complete config for an RLlib agent, including the env & env_config
+    :return: The complete RLlib PPOConfig, including the env & env_config
     """
     env_class = get_env_class(cli_args.agent)
     map, ue_list, bs_list = get_env(cli_args.env, cli_args.bs_dist, cli_args.static_ues, cli_args.slow_ues,
@@ -251,6 +250,8 @@ def create_env_config(cli_args):
         # if enabled log_metrics: log metrics even during training --> visible on tensorboard
         # if disabled: log just during testing --> probably slightly faster training with less memory
         'log_metrics': True,
+        # continuous training without any resets between episodes
+        'cont_train': cli_args.cont_train,
         # custom animation rendering
         'dashboard': cli_args.dashboard, 'ue_details': cli_args.ue_details,
     }
@@ -259,60 +260,50 @@ def create_env_config(cli_args):
         env_config['ue_arrival'] = {str(k): v for k, v in env_config['ue_arrival'].items()}
 
     # create and return the config
-    config = DEFAULT_CONFIG.copy()
-    # discount factor (default 0.99)
-    # config['gamma'] = 0.5
-    # 0 = no workers/actors at all --> low overhead for short debugging; 2+ workers to accelerate long training
-    config['num_workers'] = cli_args.workers
-    config['seed'] = cli_args.seed
-    # write training stats to file under ~/ray_results (default: False)
-    config['monitor'] = True
-    config['train_batch_size'] = cli_args.batch_size        # default: 4000; default in stable_baselines: 128
-    # auto normalize obserations by subtracting mean and dividing by std (default: "NoFilter")
-    # config['observation_filter'] = "MeanStdFilter"
-    # NN settings: https://docs.ray.io/en/latest/rllib-models.html#built-in-model-parameters
-    # configure the size of the neural network's hidden layers; default: [256, 256]
-    # config['model']['fcnet_hiddens'] = [512, 512, 512]
-    # LSTM settings
-    config['model']['use_lstm'] = cli_args.lstm
-    # config['model']['lstm_use_prev_action_reward'] = True
-    # config['log_level'] = 'INFO'    # ray logging default: warning
-    # reset the env whenever the horizon/eps_length is reached
-    config['horizon'] = cli_args.eps_length
-    config['env'] = env_class
-    config['env_config'] = env_config
-    # callback for monitoring custom metrics
-    config['callbacks'] = CustomMetricCallbacks
-    config['log_level'] = 'ERROR'
+    # default ppo params: https://docs.ray.io/en/latest/rllib/rllib-algorithms.html#proximal-policy-optimization-ppo
+    multi_agent = issubclass(env_class, MultiAgentEnv)
+    config = (
+        PPOConfig()
+        .environment(env_class, env_config=env_config)
+        .framework('torch')
+        .env_runners(
+            # 0 = no workers/actors at all --> low overhead and allows debugging; 2+ workers to accelerate long training
+            num_env_runners=0 if cli_args.debug else cli_args.workers,
+            # the neural network needs flat vectors as input, but the env's observations are dicts
+            env_to_module_connector=lambda env=None, spaces=None, device=None:
+                FlattenObservations(multi_agent=multi_agent),
+        )
+        .training(
+            train_batch_size_per_learner=cli_args.batch_size,        # default: 4000; default in stable_baselines: 128
+            # discount factor (default 0.99)
+            # gamma=0.5,
+        )
+        # NN settings: https://docs.ray.io/en/latest/rllib/rl-modules.html
+        # configure the size of the neural network's hidden layers with fcnet_hiddens; default: [256, 256]
+        .rl_module(model_config=DefaultModelConfig(
+            use_lstm=cli_args.lstm,
+            # separate NNs for policy and value function, except for LSTMs, which are shared
+            vf_share_layers=cli_args.lstm,
+        ))
+        # callback for monitoring custom metrics
+        .callbacks(CustomMetricCallbacks)
+        .debugging(seed=cli_args.seed, log_level='DEBUG' if cli_args.debug else 'ERROR')
+    )
 
-    # for multi-agent env: https://docs.ray.io/en/latest/rllib-env.html#multi-agent-and-hierarchical
-    if MultiAgentEnv in env_class.__mro__:
-        # instantiate env to access obs and action space and num diff UEs
-        env = env_class(env_config)
-
+    # for multi-agent env: https://docs.ray.io/en/latest/rllib/multi-agent-envs.html
+    if multi_agent:
         # use separate policies (and NNs) for each agent
         if cli_args.separate_agent_nns:
-            num_diff_ues = env.get_num_diff_ues()
-            # create policies also for all future UEs
-            if num_diff_ues > env.num_ue:
+            # instantiate env to get all UEs, including UEs that only arrive later
+            env = env_class(env_config)
+            if len(env.possible_agents) > env.num_ue:
                 log.warning("Varying num. UEs. Creating policy for all (future) UEs.",
-                            curr_num_ue=env.num_ue, num_diff_ues=num_diff_ues, new_ue_interval=env.new_ue_interval,
-                            ue_arrival=env.ue_arrival)
-                ue_ids = [str(i + 1) for i in range(num_diff_ues)]
-            else:
-                ue_ids = [ue.id for ue in ue_list]
-
-            config['multiagent'] = {
-                # attention: ue.id needs to be a string! just casting it to str() here doesn't work;
-                # needs to be consistent with obs keys --> easier, just use string IDs
-                'policies': {ue_id: (None, env.observation_space, env.action_space, {}) for ue_id in ue_ids},
-                'policy_mapping_fn': lambda agent_id: agent_id
-            }
+                            curr_num_ue=env.num_ue, num_diff_ues=len(env.possible_agents),
+                            new_ue_interval=env.new_ue_interval, ue_arrival=env.ue_arrival)
+            config.multi_agent(policies=set(env.possible_agents),
+                               policy_mapping_fn=lambda agent_id, *args, **kwargs: agent_id)
         # or: all UEs use the same policy and NN
         else:
-            config['multiagent'] = {
-                'policies': {'ue': (None, env.observation_space, env.action_space, {})},
-                'policy_mapping_fn': lambda agent_id: 'ue'
-            }
+            config.multi_agent(policies={'ue'}, policy_mapping_fn=lambda agent_id, *args, **kwargs: 'ue')
 
     return config

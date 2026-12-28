@@ -39,15 +39,11 @@ If you use this code, please cite our [paper (preprint; accepted at IEEE TNSM 20
 
 ## Setup
 
-You need Python 3.8+. You can install `deepcomp` either directly from [PyPi](https://pypi.org/project/deepcomp/) or manually after cloning this repository.
+You need Python 3.11+ on Linux, Mac (Apple Silicon), or Windows. Intel Macs are not supported by recent versions of Ray. You can install `deepcomp` either directly from [PyPi](https://pypi.org/project/deepcomp/) or manually after cloning this repository.
 
 ### Simple Installation via PyPi
 
 ```
-sudo apt update
-sudo apt upgrade
-sudo apt install cmake build-essential zlib1g-dev python3-dev
-
 pip install deepcomp
 ```
 
@@ -57,29 +53,28 @@ For adjusting or further developing DeepCoMP, it's better to install manually ra
 Clone the repository. Then install everything, following these steps:
 
 ```
-# only on ubuntu
-sudo apt update
-sudo apt upgrade
-sudo apt install cmake build-essential zlib1g-dev python3-dev
-
 # clone
 git clone git@github.com:CN-UPB/DeepCoMP.git
 cd DeepCoMP
 
 # install all python dependencies
 pip install .
-# "python setup.py install" does not work for some reason: https://stackoverflow.com/a/66267232/2745116
-# for development install (when changing code): pip install -e .
+# for development install (when changing code): pip install -e ".[test]"
 ```
 
-Tested on Ubuntu 20.04 and Windows 10 with Python 3.8.
+Tested automatically on Ubuntu and Mac with Python 3.11-3.13.
 
-For saving videos and gifs, you also need to install ffmpeg (not on Windows) and [ImageMagick](https://imagemagick.org/index.php). 
-On Ubuntu:
+For saving videos (enabled by default), you also need to install [ffmpeg](https://ffmpeg.org/):
 
 ```
-sudo apt install ffmpeg imagemagick
+# on ubuntu
+sudo apt install ffmpeg
+# on mac
+brew install ffmpeg
 ```
+
+**Note:** Agents that were trained with DeepCoMP 1.x (using RLlib 1.4 and TensorFlow) cannot be loaded anymore and
+need to be trained again.
 
 ### Docker
 

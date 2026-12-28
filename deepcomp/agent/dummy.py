@@ -38,13 +38,12 @@ class FixedAgent(CentralAgent):
         """
         # no op during the interval
         if self.noop_counter < self.noop_interval:
-            action = np.zeros(len(self.action))
+            action = np.zeros(len(self.action), dtype=int)
             self.noop_counter += 1
         else:
             action = self.action
             self.noop_counter = 0
 
-        # return action
         if self.num_vec_envs is None:
             return action
         return [action for _ in range(self.num_vec_envs)]

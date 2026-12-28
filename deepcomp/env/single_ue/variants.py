@@ -1,5 +1,5 @@
 """Implementation variants of the basic single-UE & single-agent env with varying observations."""
-import gym.spaces
+import gymnasium as gym
 import numpy as np
 
 from deepcomp.env.single_ue.base import MobileEnv
@@ -22,7 +22,7 @@ class BinaryMobileEnv(MobileEnv):
         It consists of 2 binary vectors: BS availability and already connected BS
         """
         bs_availability = [int(bs.can_connect(ue.pos)) for bs in self.bs_list]
-        connected_bs = [int(bs in ue.bs_dr.keys()) for bs in self.bs_list]
+        connected_bs = [int(bs in ue.bs_dr) for bs in self.bs_list]
         return np.array(bs_availability + connected_bs)
 
 
@@ -36,7 +36,7 @@ class JustConnectedObsMobileEnv(BinaryMobileEnv):
 
     def get_ue_obs(self, ue):
         """Observation: Currently connected BS"""
-        connected_bs = [int(bs in ue.bs_dr.keys()) for bs in self.bs_list]
+        connected_bs = [int(bs in ue.bs_dr) for bs in self.bs_list]
         return np.array(connected_bs)
 
 
@@ -79,7 +79,7 @@ class DatarateMobileEnv(BinaryMobileEnv):
 
         # observations: vector of dr to each BS + (optionally: total curr dr of UE) + already connected BS
         # cut off dr at given dr level. here, dr is below 200 anyways --> default doesn't cut off
-        max_dr_req = max([ue.dr_req for ue in self.ue_list])
+        max_dr_req = max(ue.dr_req for ue in self.ue_list)
         self.log.info('Max dr req', max_dr_req=max_dr_req, dr_cutoff=self.dr_cutoff, sub_req_dr=self.sub_req_dr,
                       curr_dr_obs=self.curr_dr_obs)
         assert self.dr_cutoff == 'auto' or max_dr_req < self.dr_cutoff, \
@@ -145,7 +145,7 @@ class DatarateMobileEnv(BinaryMobileEnv):
             bs_dr = [min(bs.data_rate(ue), self.dr_cutoff) for bs in self.bs_list]
         obs_dict['dr'] = bs_dr
 
-        obs_dict['connected'] = [int(bs in ue.bs_dr.keys()) for bs in self.bs_list]
+        obs_dict['connected'] = [int(bs in ue.bs_dr) for bs in self.bs_list]
 
         if self.curr_dr_obs:
             total_dr = ue.curr_dr
@@ -196,7 +196,6 @@ class NormDrMobileEnv(BinaryMobileEnv):
     def get_ue_obs(self, ue):
         # data rates: clipped and normalized according to dr_cutoff
         bs_dr = []
-        # bs_dr_unshared = []
         for bs in self.bs_list:
             # subtract required data rate first
             # dr_sub = bs.data_rate(ue) - ue.dr_req
@@ -209,12 +208,8 @@ class NormDrMobileEnv(BinaryMobileEnv):
             #     dr_norm = dr_clip / self.dr_cutoff
             bs_dr.append(dr_norm)
 
-            # dr_un_clip = min(bs.data_rate_unshared(ue), self.dr_cutoff)
-            # bs_dr_unshared.append(dr_un_clip)
-
         # connected BS
-        bs_conn = [int(bs in ue.bs_dr.keys()) for bs in self.bs_list]
-        # num_conn = sum(bs_conn)
+        bs_conn = [int(bs in ue.bs_dr) for bs in self.bs_list]
 
         # BS that are in range, ie, SNR is above threshold
         # bs_can_conn = [int(bs.can_connect(ue.pos)) for bs in self.bs_list]
@@ -235,9 +230,6 @@ class NormDrMobileEnv(BinaryMobileEnv):
         #     dr_norm = dr_clip / self.dr_cutoff
         #     bs_total_dr.append(dr_norm)
 
-        # return {'dr': bs_dr, 'connected': bs_conn}
-        # return {'dr': bs_dr, 'connected': bs_conn, 'ues_at_bs': ues_at_bs, 'unshared_dr': bs_dr_unshared, 'dr_total': dr_total}
-        # return {'dr': bs_dr, 'connected': bs_conn, 'dr_total': dr_total, 'can_connect': bs_can_conn, 'num_conn': num_conn}
         return {'dr': bs_dr, 'connected': bs_conn, 'dr_total': dr_total}
 
 
@@ -270,7 +262,7 @@ class RelNormEnv(BinaryMobileEnv):
 
     def get_ue_obs(self, ue):
         # connected BS as before
-        bs_conn = [int(bs in ue.bs_dr.keys()) for bs in self.bs_list]
+        bs_conn = [int(bs in ue.bs_dr) for bs in self.bs_list]
 
         # normalized dr to [0,1] based on the highest dr currently available
         # bs_dr = [bs.data_rate(ue) for bs in self.bs_list]
@@ -292,17 +284,13 @@ class RelNormEnv(BinaryMobileEnv):
         # min utility of UEs for each BS
         # bs_util = [bs.min_utility / 20 for bs in self.bs_list]
 
-        # ues_at_bs = [bs.num_conn_ues for bs in self.bs_list]
         ues_at_bs = [bs.num_conn_ues / self.num_ue for bs in self.bs_list]
 
         # add avg QoE per BS to obs; normalize to [-1,1]
         avg_util_at_bs = [bs.avg_utility / MAX_UTILITY for bs in self.bs_list]
 
-        # return {'connected': bs_conn, 'dr': bs_norm_dr, 'utility': utility}
         return {'connected': bs_conn, 'dr': bs_norm_dr, 'utility': utility,
                 'ues_at_bs': ues_at_bs, 'util_at_bs': avg_util_at_bs}
-        # return {'connected': bs_conn, 'dr': bs_norm_dr, 'utility': utility, 'idle_bs': idle_bs}
-        # return {'connected': bs_conn, 'dr': bs_norm_dr, 'utility': utility, 'bs_util': bs_util, 'idle_bs': idle_bs}
 
 
 class MaxNormEnv(RelNormEnv):
