@@ -200,7 +200,7 @@ class User:
         """
         log = self.log.bind(bs=bs, disconnect=disconnect, conn_bs=list(self.bs_dr.keys()))
         # already connected
-        if bs in self.bs_dr.keys():
+        if bs in self.bs_dr:
             if disconnect:
                 self.disconnect_from_bs(bs)
                 log.info("Disconnected")
@@ -218,12 +218,11 @@ class User:
             self.log = self.log.bind(conn_bs=list(self.bs_dr.keys()))
             log.info("Connected")
             return True
-        # log.info("Cannot connect")
         return False
 
     def disconnect_from_bs(self, bs):
         """Disconnect from given BS. Assume BS is currently connected."""
-        assert bs in self.bs_dr.keys(), "Not connected to BS --> Cannot disconnect"
+        assert bs in self.bs_dr, "Not connected to BS --> Cannot disconnect"
         del self.bs_dr[bs]
         bs.conn_ues.remove(self)
         self.log = self.log.bind(conn_bs=list(self.bs_dr.keys()))

@@ -301,14 +301,14 @@ class Simulation:
         anim = matplotlib.animation.ArtistAnimation(fig, patches, interval=100, repeat=False)
 
         # save html5 video
-        if mode == 'html' or mode == 'both':
+        if mode in ('html', 'both'):
             html = anim.to_html5_video()
             with open(f'{self.video_dir}/{self.result_filename}.html', 'w') as f:
                 f.write(html)
             self.log.info('Video saved', path=f'{self.video_dir}/{self.result_filename}.html')
 
         # save gif
-        if mode == 'gif' or mode == 'both':
+        if mode in ('gif', 'both'):
             anim.save(f'{self.video_dir}/{self.result_filename}.gif', writer='pillow')
             self.log.info('Gif saved', path=f'{self.video_dir}/{self.result_filename}.gif')
 
@@ -454,7 +454,7 @@ class Simulation:
         }
         # fill UE-specific data
         if 'ue' in dashboard_axes:
-            for ue_id in dashboard_axes['ue'].keys():
+            for ue_id in dashboard_axes['ue']:
                 dashboard_data['ue'][ue_id] = [t['utility'][f'UE {ue_id}'] for t in vector_metrics]
         return dashboard_data
 
@@ -685,7 +685,7 @@ class Simulation:
         # run episodes in parallel using joblib
         zipped_results = Parallel(n_jobs=self.num_workers)(
             delayed(self.run_episode)(env, render, log_dict)
-            for _ in tqdm(range(num_episodes), disable=(num_episodes == 1))
+            for _ in tqdm(range(num_episodes), disable=num_episodes == 1)
         )
         # results consisting of list of tuples with (eps_duration, rewards, scalar_metrics) for each episode
         # unzip to separate lists with entries for each episode (rewards and metrics are lists of lists; for each step)

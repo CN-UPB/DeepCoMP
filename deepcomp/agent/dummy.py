@@ -44,7 +44,6 @@ class FixedAgent(CentralAgent):
             action = self.action
             self.noop_counter = 0
 
-        # return action
         if self.num_vec_envs is None:
             return action
         return [action for _ in range(self.num_vec_envs)]

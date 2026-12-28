@@ -60,7 +60,7 @@ class MobileEnv(gym.Env):
         if self.ue_arrival is not None:
             # convert to int and ensure dict is sorted with incr time
             self.ue_arrival = {int(k): v for k, v in env_config['ue_arrival'].items()}
-            self.ue_arrival = {t: diff for t, diff in sorted(self.ue_arrival.items())}
+            self.ue_arrival = dict(sorted(self.ue_arrival.items()))
             self.new_ue_interval = None
         # seed the environment
         self.env_seed = env_config['seed']
@@ -100,7 +100,7 @@ class MobileEnv(gym.Env):
 
     @property
     def total_dr(self):
-        return sum([ue.curr_dr for ue in self.ue_list])
+        return sum(ue.curr_dr for ue in self.ue_list)
 
     @property
     def avg_dr(self):
@@ -108,7 +108,7 @@ class MobileEnv(gym.Env):
 
     @property
     def current_total_utility(self):
-        return sum([ue.utility for ue in self.ue_list])
+        return sum(ue.utility for ue in self.ue_list)
 
     def total_avg_utility(self, avg_time=True, avg_ues=True):
         """
@@ -300,13 +300,6 @@ class MobileEnv(gym.Env):
                 # penalty -3 for any connect/disconnect (whether successful or not)
                 # penalties[ue] = -3
 
-        # # add a penalty for concurrent connections (overhead for joint transmission), ie, for any 2+ connections
-        # # tunable penalty weight representing the cost of concurrent connections
-        # weight = 0
-        # connections = len(ue.bs_dr)
-        # if connections > 1:
-        #     penalty -= weight * (connections - 1)
-
         return penalties
 
     def test_ue_actions(self, action_dict):
@@ -356,7 +349,7 @@ class MobileEnv(gym.Env):
                 # only update drs and return reward 0
                 rewards[ue] = 0
             else:
-                if penalties is None or ue not in penalties.keys():
+                if penalties is None or ue not in penalties:
                     rewards[ue] = self.calc_reward(ue, penalty=0)
                 else:
                     rewards[ue] = self.calc_reward(ue, penalties[ue])
@@ -402,7 +395,8 @@ class MobileEnv(gym.Env):
         ue = self.ue_list[(self.time - 1) % self.num_ue]
         return rewards[ue]
 
-    def terminated(self):
+    @staticmethod
+    def terminated():
         """Return whether the episode terminated. Always False since there is no natural episode ending."""
         return False
 
@@ -475,11 +469,8 @@ class MobileEnv(gym.Env):
         # move UEs, update data rates and rewards in between; increment time
         rewards_before = self.update_ue_drs_rewards(penalties=penalties)
         _ = self.move_ues()
-        # penalty of -1 for lost connections due to movement (rather than active disconnect)
-        # penalties = {ue: -1 * lost_conn[ue] for ue in self.ue_list}
         # update of drs is needed even if we don't need the reward
         _ = self.update_ue_drs_rewards(penalties=None, update_only=True)
-        # rewards = {ue: np.mean([rewards_before[ue], rewards_after[ue]]) for ue in self.ue_list}
         rewards = rewards_before
         self.time += 1
         self.total_utility += self.current_total_utility
@@ -528,13 +519,13 @@ class MobileEnv(gym.Env):
         # render total QoE over time
         ax_avg = dashboard_axes['avg']
         avg_util = dashboard_data['avg']
-        patch.extend(ax_avg.plot([t + 1 for t in range(len(avg_util))], [util for util in avg_util],
+        patch.extend(ax_avg.plot([t + 1 for t in range(len(avg_util))], list(avg_util),
                                  color='blue', marker='.'))
 
         # render UE-specific QoE
         for ue_id, ue_ax in dashboard_axes['ue'].items():
             ue_util = dashboard_data['ue'][ue_id]
-            patch.extend(ue_ax.plot([t + 1 for t in range(len(avg_util))], [util for util in ue_util],
+            patch.extend(ue_ax.plot([t + 1 for t in range(len(avg_util))], list(ue_util),
                                     color='blue', marker='.'))
 
         return patch

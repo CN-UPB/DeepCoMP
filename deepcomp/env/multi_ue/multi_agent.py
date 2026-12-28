@@ -92,15 +92,14 @@ class MultiAgentMobileEnv(RelNormEnv, MultiAgentEnv):
             # new idea: get avg QoE of all UEs that are connected to any BS *in range*
             # ie, include BS that the current UE is in range of but not connected to
             bs_in_range = [bs for bs in self.bs_list if bs.can_connect(ue.pos)]
-            # if len(neighbors) > 0:
             if len(bs_in_range) > 0:
                 # aggregate utility of different UEs as configured
                 if self.reward_agg == 'avg':
                     # again: need to use AVG not sum since the total number of UEs in the neighborhood is changing!
                     # calc weighted avg depending on number of UEs per BS
-                    num_neighbors = sum([bs.num_conn_ues for bs in bs_in_range])
+                    num_neighbors = sum(bs.num_conn_ues for bs in bs_in_range)
                     if num_neighbors > 0:
-                        total_util_neighbors = sum([bs.total_utility for bs in bs_in_range])
+                        total_util_neighbors = sum(bs.total_utility for bs in bs_in_range)
                         # include own QoE explicitly if the UE is not connected itself
                         if len(ue.bs_dr) == 0:
                             agg_util = (total_util_neighbors + ue.utility) / (num_neighbors + 1)
@@ -115,12 +114,10 @@ class MultiAgentMobileEnv(RelNormEnv, MultiAgentEnv):
                     # instead, avg over all neighbors' reward
                     # for central deepcomp, it's not as important because it's always a fix set of UEs (all)
                     neighbors = ue.ues_at_same_bs()
-                    agg_util = sum([rewards[neighbor] for neighbor in neighbors])
+                    agg_util = sum(rewards[neighbor] for neighbor in neighbors)
 
                 elif self.reward_agg == 'min':
-                    # agg_util = min([rewards[neighbor] for neighbor in neighbors])
-
-                    # alternative: min QoE over all neighboring BS; always include own QoE (in case not connected)
+                    # min QoE over all neighboring BS; always include own QoE (in case not connected)
                     agg_util = min([bs.min_utility for bs in bs_in_range] + [ue.utility])
                 else:
                     raise NotImplementedError(f"Unexpected reward aggregation: {self.reward_agg}")
